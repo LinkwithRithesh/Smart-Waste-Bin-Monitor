@@ -1,0 +1,430 @@
+[
+  {
+    "id": "tab_smart_bin",
+    "type": "tab",
+    "label": "Smart Waste Bin Dashboard",
+    "disabled": false,
+    "info": "Monitors ESP32 Smart Waste Bin telemetry over MQTT (Dashboard 2.0)"
+  },
+  {
+    "id": "mqtt_in_bin01",
+    "type": "mqtt in",
+    "z": "tab_smart_bin",
+    "name": "Smart Bin 01 Telemetry",
+    "topic": "smartbin/chennai/project01/bin01",
+    "qos": "0",
+    "datatype": "auto-detect",
+    "broker": "mqtt_broker_hivemq",
+    "nl": false,
+    "rap": true,
+    "rh": 0,
+    "inputs": 0,
+    "x": 160,
+    "y": 200,
+    "wires": [
+      [
+        "json_parse_bin01"
+      ]
+    ]
+  },
+  {
+    "id": "json_parse_bin01",
+    "type": "json",
+    "z": "tab_smart_bin",
+    "name": "Parse JSON",
+    "property": "payload",
+    "action": "obj",
+    "pretty": false,
+    "x": 370,
+    "y": 200,
+    "wires": [
+      [
+        "fn_extract_fields",
+        "debug_bin01"
+      ]
+    ]
+  },
+  {
+    "id": "fn_extract_fields",
+    "type": "function",
+    "z": "tab_smart_bin",
+    "name": "Split Telemetry & Alerts",
+    "func": "const data = msg.payload;\nif (!data || typeof data !== 'object') {\n    return null;\n}\n\nconst fill = Number(data.fill);\nconst binId = String(data.bin_id || 'BIN01');\nconst status = String(data.status || 'UNKNOWN');\nconst distance = Number(data.distance).toFixed(2) + ' cm';\n\nconst fillMsg = { payload: fill };\nconst statusMsg = { payload: status };\nconst distMsg = { payload: distance };\nconst binIdMsg = { payload: binId };\nconst chartMsg = { payload: fill, topic: binId };\n\nconst isFull = fill >= 80;\nconst alertTextMsg = {\n    payload: isFull\n        ? `${binId} — Collection required (${fill}%)`\n        : `${binId} — Normal operation (${fill}%)`\n};\n\nconst wasFull = context.get('wasFull') || false;\nlet notifyMsg = null;\nif (isFull && !wasFull) {\n    notifyMsg = {\n        payload: `${binId} has reached ${fill}% capacity. Collection required!`\n    };\n}\ncontext.set('wasFull', isFull);\n\nreturn [fillMsg, statusMsg, distMsg, binIdMsg, chartMsg, alertTextMsg, notifyMsg];",
+    "outputs": 7,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 580,
+    "y": 200,
+    "wires": [
+      [
+        "ui2_gauge_fill"
+      ],
+      [
+        "ui2_text_status"
+      ],
+      [
+        "ui2_text_distance"
+      ],
+      [
+        "ui2_text_binid"
+      ],
+      [
+        "ui2_chart_fill"
+      ],
+      [
+        "ui2_text_alert"
+      ],
+      [
+        "ui2_notify_full"
+      ]
+    ]
+  },
+  {
+    "id": "ui2_gauge_fill",
+    "type": "ui-gauge",
+    "z": "tab_smart_bin",
+    "name": "Fill Level Gauge",
+    "group": "ui2_group_bin01",
+    "order": 1,
+    "width": 6,
+    "height": 4,
+    "gtype": "gauge-half",
+    "gstyle": "needle",
+    "title": "Bin Fill Level",
+    "units": "%",
+    "icon": "",
+    "prefix": "",
+    "suffix": "%",
+    "segments": [
+      {
+        "from": "0",
+        "color": "#5cd65c"
+      },
+      {
+        "from": "50",
+        "color": "#ffc800"
+      },
+      {
+        "from": "80",
+        "color": "#ea5353"
+      }
+    ],
+    "min": 0,
+    "max": 100,
+    "sizeThickness": 16,
+    "sizeGap": 4,
+    "sizeKeyThickness": 8,
+    "styleRounded": true,
+    "styleGlow": false,
+    "className": "",
+    "x": 840,
+    "y": 80,
+    "wires": []
+  },
+  {
+    "id": "ui2_text_status",
+    "type": "ui-text",
+    "z": "tab_smart_bin",
+    "group": "ui2_group_bin01",
+    "order": 2,
+    "width": 6,
+    "height": 1,
+    "name": "Bin Status",
+    "label": "Status",
+    "format": "{{msg.payload}}",
+    "layout": "row-spread",
+    "style": false,
+    "font": "",
+    "fontSize": 16,
+    "color": "#717171",
+    "className": "",
+    "x": 830,
+    "y": 130,
+    "wires": []
+  },
+  {
+    "id": "ui2_text_distance",
+    "type": "ui-text",
+    "z": "tab_smart_bin",
+    "group": "ui2_group_bin01",
+    "order": 3,
+    "width": 6,
+    "height": 1,
+    "name": "Distance",
+    "label": "Distance",
+    "format": "{{msg.payload}}",
+    "layout": "row-spread",
+    "style": false,
+    "font": "",
+    "fontSize": 16,
+    "color": "#717171",
+    "className": "",
+    "x": 820,
+    "y": 180,
+    "wires": []
+  },
+  {
+    "id": "ui2_text_binid",
+    "type": "ui-text",
+    "z": "tab_smart_bin",
+    "group": "ui2_group_bin01",
+    "order": 4,
+    "width": 6,
+    "height": 1,
+    "name": "Bin ID",
+    "label": "Bin ID",
+    "format": "{{msg.payload}}",
+    "layout": "row-spread",
+    "style": false,
+    "font": "",
+    "fontSize": 16,
+    "color": "#717171",
+    "className": "",
+    "x": 820,
+    "y": 230,
+    "wires": []
+  },
+  {
+    "id": "ui2_chart_fill",
+    "type": "ui-chart",
+    "z": "tab_smart_bin",
+    "group": "ui2_group_bin01",
+    "name": "Fill History",
+    "label": "Fill Level History (%)",
+    "order": 5,
+    "chartType": "line",
+    "category": "topic",
+    "categoryType": "msg",
+    "xAxisLabel": "",
+    "xAxisProperty": "",
+    "xAxisPropertyType": "timestamp",
+    "xAxisType": "time",
+    "xAxisFormat": "",
+    "xAxisFormatType": "auto",
+    "xmin": "",
+    "xmax": "",
+    "yAxisLabel": "%",
+    "yAxisProperty": "payload",
+    "yAxisPropertyType": "msg",
+    "ymin": "0",
+    "ymax": "100",
+    "bins": 10,
+    "action": "append",
+    "stackSeries": false,
+    "pointShape": "circle",
+    "pointRadius": 4,
+    "showLegend": false,
+    "removeOlder": "1",
+    "removeOlderUnit": "3600",
+    "removeOlderPoints": "",
+    "colors": [
+      "#0095ff",
+      "#ff0000",
+      "#ff7f0e",
+      "#2ca02c",
+      "#a347e1",
+      "#d62728",
+      "#ff9896",
+      "#9467bd",
+      "#c5b0d5"
+    ],
+    "textColor": [
+      "#666666"
+    ],
+    "textColorDefault": true,
+    "gridColor": [
+      "#e5e5e5"
+    ],
+    "gridColorDefault": true,
+    "width": 6,
+    "height": 4,
+    "className": "",
+    "x": 830,
+    "y": 280,
+    "wires": [
+      []
+    ]
+  },
+  {
+    "id": "ui2_text_alert",
+    "type": "ui-text",
+    "z": "tab_smart_bin",
+    "group": "ui2_group_alerts",
+    "order": 1,
+    "width": 6,
+    "height": 1,
+    "name": "Alert Status",
+    "label": "BIN01 Alert",
+    "format": "{{msg.payload}}",
+    "layout": "row-spread",
+    "style": false,
+    "font": "",
+    "fontSize": 16,
+    "color": "#717171",
+    "className": "",
+    "x": 830,
+    "y": 330,
+    "wires": []
+  },
+  {
+    "id": "ui2_notify_full",
+    "type": "ui-notification",
+    "z": "tab_smart_bin",
+    "ui": "ui2_base_smartbin",
+    "position": "top right",
+    "colorDefault": false,
+    "color": "#ea5353",
+    "displayTime": "5",
+    "showCountdown": true,
+    "outputs": 0,
+    "allowDismiss": true,
+    "dismissText": "Close",
+    "raw": false,
+    "className": "",
+    "name": "Full Bin Popup Alert",
+    "x": 850,
+    "y": 380,
+    "wires": []
+  },
+  {
+    "id": "debug_bin01",
+    "type": "debug",
+    "z": "tab_smart_bin",
+    "name": "Raw Telemetry",
+    "active": true,
+    "tosidebar": true,
+    "console": false,
+    "tostatus": false,
+    "complete": "payload",
+    "targetType": "msg",
+    "statusVal": "",
+    "statusType": "auto",
+    "x": 570,
+    "y": 320,
+    "wires": []
+  },
+  {
+    "id": "mqtt_broker_hivemq",
+    "type": "mqtt-broker",
+    "name": "HiveMQ Public",
+    "broker": "broker.hivemq.com",
+    "port": "1883",
+    "clientid": "",
+    "autoConnect": true,
+    "usetls": false,
+    "protocolVersion": "4",
+    "keepalive": "60",
+    "cleansession": true,
+    "birthTopic": "",
+    "birthQos": "0",
+    "birthPayload": "",
+    "birthMsg": {},
+    "closeTopic": "",
+    "closeQos": "0",
+    "closePayload": "",
+    "closeMsg": {},
+    "willTopic": "",
+    "willQos": "0",
+    "willPayload": "",
+    "willMsg": {},
+    "userProps": "",
+    "sessionExpiry": ""
+  },
+  {
+    "id": "ui2_group_bin01",
+    "type": "ui-group",
+    "name": "Bin 01 Monitor",
+    "page": "ui2_page_smartbin",
+    "width": "6",
+    "height": "1",
+    "order": 1,
+    "showTitle": true,
+    "className": "",
+    "visible": "true",
+    "disabled": "false"
+  },
+  {
+    "id": "ui2_group_alerts",
+    "type": "ui-group",
+    "name": "Alert Centre",
+    "page": "ui2_page_smartbin",
+    "width": "6",
+    "height": "1",
+    "order": 2,
+    "showTitle": true,
+    "className": "",
+    "visible": "true",
+    "disabled": "false"
+  },
+  {
+    "id": "ui2_page_smartbin",
+    "type": "ui-page",
+    "name": "Smart Waste Bin",
+    "ui": "ui2_base_smartbin",
+    "path": "/smart-waste-bin",
+    "icon": "home",
+    "layout": "grid",
+    "theme": "ui2_theme_smartbin",
+    "breakpoints": [
+      {
+        "name": "Default",
+        "px": "0",
+        "cols": "3"
+      },
+      {
+        "name": "Tablet",
+        "px": "576",
+        "cols": "6"
+      },
+      {
+        "name": "Small Desktop",
+        "px": "768",
+        "cols": "9"
+      },
+      {
+        "name": "Desktop",
+        "px": "1024",
+        "cols": "12"
+      }
+    ],
+    "order": 1,
+    "className": "",
+    "visible": "true",
+    "disabled": "false"
+  },
+  {
+    "id": "ui2_base_smartbin",
+    "type": "ui-base",
+    "name": "Smart Waste Bin UI",
+    "path": "/dashboard",
+    "includeClientData": true,
+    "acceptsClientConfig": [
+      "ui-notification",
+      "ui-control"
+    ],
+    "showPathInSidebar": false,
+    "navigationStyle": "default",
+    "titleBarStyle": "default"
+  },
+  {
+    "id": "ui2_theme_smartbin",
+    "type": "ui-theme",
+    "name": "Default Theme",
+    "colors": {
+      "surface": "#ffffff",
+      "primary": "#0094ce",
+      "bgPage": "#eeeeee",
+      "groupBg": "#ffffff",
+      "groupOutline": "#cccccc"
+    },
+    "sizes": {
+      "density": "default",
+      "pagePadding": "12px",
+      "groupGap": "12px",
+      "groupBorderRadius": "4px",
+      "widgetGap": "12px"
+    }
+  }
+]

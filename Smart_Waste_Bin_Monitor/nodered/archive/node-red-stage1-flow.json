@@ -1,0 +1,261 @@
+[
+  {
+    "id": "tab_stage1_main",
+    "type": "tab",
+    "label": "Smart Waste Bin — Stage 1 (Pages 1-2)",
+    "disabled": false,
+    "info": "Stage 1: Single-bin live dashboard (Overview + Live Bin Monitoring) using FlowFuse Dashboard 2.0. Multi-bin ready via flow.bins state map."
+  },
+  {
+    "id": "mqtt_in_stage1",
+    "type": "mqtt in",
+    "z": "tab_stage1_main",
+    "name": "MQTT: smartbin/chennai/project01/+",
+    "topic": "smartbin/chennai/project01/+",
+    "qos": "0",
+    "datatype": "auto-detect",
+    "broker": "mqtt_broker_hivemq_s1",
+    "nl": false,
+    "rap": true,
+    "rh": 0,
+    "inputs": 0,
+    "x": 180,
+    "y": 140,
+    "wires": [
+      [
+        "fn_ingest_validate"
+      ]
+    ]
+  },
+  {
+    "id": "inject_offline_watchdog",
+    "type": "inject",
+    "z": "tab_stage1_main",
+    "name": "Offline Watchdog (every 5s)",
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
+    "repeat": "5",
+    "crontab": "",
+    "once": true,
+    "onceDelay": "1",
+    "topic": "",
+    "payload": "",
+    "payloadType": "date",
+    "x": 170,
+    "y": 240,
+    "wires": [
+      [
+        "fn_check_offline"
+      ]
+    ]
+  },
+  {
+    "id": "fn_ingest_validate",
+    "type": "function",
+    "z": "tab_stage1_main",
+    "name": "Parse, Validate & Update State",
+    "func": "// Safe JSON parse & validation for multi-bin state\nconst OFFLINE_TIMEOUT_MS = 15000;\nlet data = msg.payload;\n\nif (typeof data === 'string') {\n    try {\n        data = JSON.parse(data);\n    } catch (e) {\n        node.warn('Invalid JSON payload: ' + e.message);\n        return null;\n    }\n}\n\nif (!data || typeof data !== 'object') {\n    node.warn('Payload is not a JSON object');\n    return null;\n}\n\nconst binId = String(data.bin_id || 'BIN01').trim();\nconst distance = Number(data.distance);\nconst fillRaw = Number(data.fill);\nconst now = Date.now();\n\nconst isValidDistance = Number.isFinite(distance) && distance >= 0 && distance <= 45;\nconst isValidFill = Number.isFinite(fillRaw) && fillRaw >= 0 && fillRaw <= 100;\nconst sensorValid = isValidDistance && isValidFill;\n\nlet fill = sensorValid ? Math.round(fillRaw) : 0;\nlet status = 'SENSOR ERROR';\n\nif (sensorValid) {\n    if (fill >= 80) status = 'FULL';\n    else if (fill >= 50) status = 'HALF';\n    else status = 'LOW';\n}\n\nconst bins = flow.get('bins') || {};\nconst prev = bins[binId] || {};\n\n// Track threshold crossing for recent alerts\nconst alerts = flow.get('recentAlerts') || [];\nif (status === 'FULL' && prev.status !== 'FULL') {\n    alerts.unshift({\n        time: new Date(now).toLocaleTimeString(),\n        binId,\n        type: 'FULL',\n        message: `${binId} reached ${fill}% — Collection required`\n    });\n} else if (status === 'SENSOR ERROR' && prev.status !== 'SENSOR ERROR') {\n    alerts.unshift({\n        time: new Date(now).toLocaleTimeString(),\n        binId,\n        type: 'SENSOR ERROR',\n        message: `${binId} reported invalid sensor data`\n    });\n}\nif (alerts.length > 10) alerts.length = 10;\nflow.set('recentAlerts', alerts);\n\nbins[binId] = {\n    bin_id: binId,\n    distance: Number.isFinite(distance) ? Number(distance.toFixed(2)) : null,\n    fill,\n    status,\n    sensorValid,\n    online: true,\n    lastSeen: now,\n    lastSeenText: new Date(now).toLocaleTimeString()\n};\n\nflow.set('bins', bins);\nflow.set('lastUpdate', new Date(now).toLocaleTimeString());\n\nreturn { payload: { bins, alerts, lastUpdate: flow.get('lastUpdate'), offlineTimeout: OFFLINE_TIMEOUT_MS } };",
+    "outputs": 1,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 470,
+    "y": 140,
+    "wires": [
+      [
+        "fn_build_views"
+      ]
+    ]
+  },
+  {
+    "id": "fn_check_offline",
+    "type": "function",
+    "z": "tab_stage1_main",
+    "name": "Check Offline Bins",
+    "func": "const OFFLINE_TIMEOUT_MS = 15000;\nconst bins = flow.get('bins') || {};\nconst alerts = flow.get('recentAlerts') || [];\nconst now = Date.now();\nlet changed = false;\n\nfor (const id of Object.keys(bins)) {\n    const b = bins[id];\n    const isOffline = (now - (b.lastSeen || 0)) > OFFLINE_TIMEOUT_MS;\n    if (isOffline && b.online !== false) {\n        b.online = false;\n        b.status = 'OFFLINE';\n        changed = true;\n        alerts.unshift({\n            time: new Date(now).toLocaleTimeString(),\n            binId: id,\n            type: 'OFFLINE',\n            message: `${id} stopped reporting (>15s)`\n        });\n    }\n}\n\nif (alerts.length > 10) alerts.length = 10;\nflow.set('bins', bins);\nflow.set('recentAlerts', alerts);\n\nreturn {\n    payload: {\n        bins,\n        alerts,\n        lastUpdate: flow.get('lastUpdate') || 'Waiting...'\n    }\n};",
+    "outputs": 1,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 450,
+    "y": 240,
+    "wires": [
+      [
+        "fn_build_views"
+      ]
+    ]
+  },
+  {
+    "id": "fn_build_views",
+    "type": "function",
+    "z": "tab_stage1_main",
+    "name": "Build Overview & Live View Payloads",
+    "func": "const state = msg.payload || {};\nconst binsObj = state.bins || {};\nconst binList = Object.values(binsObj);\nconst alerts = state.alerts || [];\nconst lastUpdate = state.lastUpdate || 'Waiting...';\n\nlet total = binList.length;\nlet low = 0, half = 0, full = 0, offline = 0, error = 0;\n\nfor (const b of binList) {\n    if (!b.online || b.status === 'OFFLINE') offline++;\n    else if (b.status === 'SENSOR ERROR') error++;\n    else if (b.status === 'FULL') full++;\n    else if (b.status === 'HALF') half++;\n    else low++;\n}\n\nconst overviewMsg = {\n    payload: {\n        total,\n        low,\n        half,\n        full,\n        offline,\n        error,\n        pendingCollection: full,\n        lastUpdate,\n        systemOnline: total > 0 && offline < total,\n        latest: binList[0] || null,\n        alerts\n    }\n};\n\nconst liveMsg = {\n    payload: {\n        bins: binList,\n        lastUpdate\n    }\n};\n\nreturn [overviewMsg, liveMsg];",
+    "outputs": 2,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 760,
+    "y": 190,
+    "wires": [
+      [
+        "ui_tpl_overview"
+      ],
+      [
+        "ui_tpl_live_bin"
+      ]
+    ]
+  },
+  {
+    "id": "ui_tpl_overview",
+    "type": "ui-template",
+    "z": "tab_stage1_main",
+    "group": "ui_grp_overview",
+    "page": "",
+    "ui": "",
+    "name": "Overview Control Room (Vue)",
+    "order": 1,
+    "width": 12,
+    "height": 8,
+    "head": "",
+    "format": "<template>\n  <div :class="['swm-root', isDark ? 'theme-dark' : 'theme-light']">\n    <div class=\"swm-header\">\n      <div>\n        <div class=\"swm-title\">SMART WASTE MONITORING</div>\n        <div class=\"swm-subtitle\">MUNICIPAL SOLID WASTE MANAGEMENT SYSTEM</div>\n      </div>\n      <div class=\"swm-header-right\">\n        <span :class="['sys-pill', data.systemOnline ? 'online' : 'offline']">\n          <span class=\"dot\"></span>\n          {{ data.systemOnline ? 'System Online' : 'Waiting for Device' }}\n        </span>\n        <span class=\"last-upd\">Last update: {{ data.lastUpdate || '—' }}</span>\n        <button class=\"theme-btn\" @click=\"isDark = !isDark\">\n          {{ isDark ? '☀ Light' : '🌙 Dark' }}\n        </button>\n      </div>\n    </div>\n\n    <div class=\"kpi-grid\">\n      <div class=\"kpi-card\">\n        <div class=\"kpi-label\">TOTAL BINS</div>\n        <div class=\"kpi-val\">{{ data.total }}</div>\n        <div class=\"kpi-sub\">Registered units</div>\n      </div>\n      <div class=\"kpi-card kpi-green\">\n        <div class=\"kpi-label\">NORMAL (LOW)</div>\n        <div class=\"kpi-val\">{{ data.low }}</div>\n        <div class=\"kpi-sub\">0–49% fill</div>\n      </div>\n      <div class=\"kpi-card kpi-amber\">\n        <div class=\"kpi-label\">HALF-FILLED</div>\n        <div class=\"kpi-val\">{{ data.half }}</div>\n        <div class=\"kpi-sub\">50–79% fill</div>\n      </div>\n      <div class=\"kpi-card kpi-red\">\n        <div class=\"kpi-label\">FULL BINS</div>\n        <div class=\"kpi-val\">{{ data.full }}</div>\n        <div class=\"kpi-sub\">80–100% · Action needed</div>\n      </div>\n      <div class=\"kpi-card kpi-grey\">\n        <div class=\"kpi-label\">OFFLINE</div>\n        <div class=\"kpi-val\">{{ data.offline }}</div>\n        <div class=\"kpi-sub\">No signal &gt; 15s</div>\n      </div>\n      <div class=\"kpi-card kpi-purple\">\n        <div class=\"kpi-label\">COLLECTION PENDING</div>\n        <div class=\"kpi-val\">{{ data.pendingCollection }}</div>\n        <div class=\"kpi-sub\">Bins &ge; 80%</div>\n      </div>\n    </div>\n\n    <div class=\"mid-grid\">\n      <div class=\"panel\">\n        <div class=\"panel-title\">Status Distribution</div>\n        <div class=\"donut-wrap\">\n          <svg viewBox=\"0 0 36 36\" class=\"donut-svg\">\n            <circle class=\"donut-ring\" cx=\"18\" cy=\"18\" r=\"15.9155\" fill=\"transparent\" stroke-width=\"3.5\"></circle>\n            <circle v-if=\"data.total > 0\" cx=\"18\" cy=\"18\" r=\"15.9155\" fill=\"transparent\" stroke=\"#22c55e\" stroke-width=\"3.5\" :stroke-dasharray=\"`${pct(data.low)} ${100 - pct(data.low)}`\" stroke-dashoffset=\"25\"></circle>\n            <circle v-if=\"data.total > 0\" cx=\"18\" cy=\"18\" r=\"15.9155\" fill=\"transparent\" stroke=\"#f59e0b\" stroke-width=\"3.5\" :stroke-dasharray=\"`${pct(data.half)} ${100 - pct(data.half)}`\" :stroke-dashoffset=\"25 - pct(data.low)\"></circle>\n            <circle v-if=\"data.total > 0\" cx=\"18\" cy=\"18\" r=\"15.9155\" fill=\"transparent\" stroke=\"#ef4444\" stroke-width=\"3.5\" :stroke-dasharray=\"`${pct(data.full)} ${100 - pct(data.full)}`\" :stroke-dashoffset=\"25 - pct(data.low) - pct(data.half)\"></circle>\n          </svg>\n          <div class=\"donut-legend\">\n            <div><span class=\"leg-dot green\"></span>LOW: {{ data.low }}</div>\n            <div><span class=\"leg-dot amber\"></span>HALF: {{ data.half }}</div>\n            <div><span class=\"leg-dot red\"></span>FULL: {{ data.full }}</div>\n            <div><span class=\"leg-dot grey\"></span>OFFLINE: {{ data.offline }}</div>\n          </div>\n        </div>\n      </div>\n\n      <div class=\"panel\">\n        <div class=\"panel-title\">Latest Reading</div>\n        <div v-if=\"data.latest\" class=\"latest-box\">\n          <div class=\"latest-row\"><span>Bin ID</span><strong>{{ data.latest.bin_id }}</strong></div>\n          <div class=\"latest-row\"><span>Fill Level</span><strong>{{ data.latest.fill }}%</strong></div>\n          <div class=\"latest-row\"><span>Distance</span><strong>{{ data.latest.distance ?? '—' }} cm</strong></div>\n          <div class=\"latest-row\"><span>Status</span><span :class=\"['badge', badgeClass(data.latest.status)]\">{{ data.latest.status }}</span></div>\n          <div class=\"latest-row\"><span>Last Seen</span><strong>{{ data.latest.lastSeenText }}</strong></div>\n        </div>\n        <div v-else class=\"empty-msg\">Waiting for live MQTT telemetry...</div>\n      </div>\n\n      <div class=\"panel\">\n        <div class=\"panel-title\">Recent Alerts</div>\n        <div v-if=\"data.alerts && data.alerts.length\" class=\"alert-list\">\n          <div v-for=\"(a, idx) in data.alerts.slice(0, 5)\" :key=\"idx\" class=\"alert-item\">\n            <span :class=\"['badge', badgeClass(a.type)]\">{{ a.type }}</span>\n            <span class=\"alert-msg\">{{ a.message }}</span>\n            <span class=\"alert-time\">{{ a.time }}</span>\n          </div>\n        </div>\n        <div v-else class=\"empty-msg\">No alerts raised yet.</div>\n      </div>\n    </div>\n  </div>\n</template>\n\n<script>\nexport default {\n  data() {\n    return {\n      isDark: true,\n      data: {\n        total: 0, low: 0, half: 0, full: 0, offline: 0, error: 0,\n        pendingCollection: 0, lastUpdate: '—', systemOnline: false,\n        latest: null, alerts: []\n      }\n    }\n  },\n  watch: {\n    msg(newMsg) {\n      if (newMsg && newMsg.payload) {\n        this.data = newMsg.payload;\n      }\n    }\n  },\n  methods: {\n    pct(val) {\n      if (!this.data.total) return 0;\n      return (val / this.data.total) * 100;\n    },\n    badgeClass(status) {\n      if (status === 'FULL') return 'b-red';\n      if (status === 'HALF') return 'b-amber';\n      if (status === 'LOW') return 'b-green';\n      if (status === 'SENSOR ERROR') return 'b-purple';\n      return 'b-grey';\n    }\n  }\n}\n</script>\n\n<style>\n.swm-root { font-family: 'Inter', system-ui, sans-serif; padding: 16px; border-radius: 12px; transition: all 0.25s ease; }\n.theme-dark { background: #0f172a; color: #f1f5f9; }\n.theme-light { background: #f8fafc; color: #0f172a; }\n.swm-header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 18px; }\n.swm-title { font-size: 20px; font-weight: 700; letter-spacing: 0.5px; }\n.swm-subtitle { font-size: 11px; opacity: 0.7; letter-spacing: 1px; }\n.swm-header-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }\n.sys-pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; }\n.sys-pill.online { background: rgba(34,197,94,0.15); color: #22c55e; }\n.sys-pill.offline { background: rgba(148,163,184,0.2); color: #94a3b8; }\n.sys-pill .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }\n.last-upd { font-size: 12px; opacity: 0.75; }\n.theme-btn { border: 1px solid rgba(148,163,184,0.35); background: transparent; color: inherit; padding: 4px 10px; border-radius: 8px; cursor: pointer; font-size: 12px; }\n.kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 18px; }\n.kpi-card { background: rgba(148,163,184,0.08); border: 1px solid rgba(148,163,184,0.18); border-radius: 10px; padding: 14px; }\n.kpi-label { font-size: 11px; font-weight: 600; opacity: 0.75; }\n.kpi-val { font-size: 28px; font-weight: 700; margin: 4px 0; }\n.kpi-sub { font-size: 11px; opacity: 0.65; }\n.kpi-green { border-left: 4px solid #22c55e; }\n.kpi-amber { border-left: 4px solid #f59e0b; }\n.kpi-red { border-left: 4px solid #ef4444; }\n.kpi-grey { border-left: 4px solid #64748b; }\n.kpi-purple { border-left: 4px solid #a855f7; }\n.mid-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }\n.panel { background: rgba(148,163,184,0.08); border: 1px solid rgba(148,163,184,0.18); border-radius: 10px; padding: 14px; }\n.panel-title { font-size: 14px; font-weight: 600; margin-bottom: 12px; }\n.donut-wrap { display: flex; align-items: center; gap: 18px; }\n.donut-svg { width: 100px; height: 100px; }\n.donut-ring { stroke: rgba(148,163,184,0.2); }\n.donut-legend { font-size: 12px; display: flex; flex-direction: column; gap: 6px; }\n.leg-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; }\n.leg-dot.green { background: #22c55e; } .leg-dot.amber { background: #f59e0b; } .leg-dot.red { background: #ef4444; } .leg-dot.grey { background: #64748b; }\n.latest-box { display: flex; flex-direction: column; gap: 8px; font-size: 13px; }\n.latest-row { display: flex; justify-content: space-between; align-items: center; }\n.alert-list { display: flex; flex-direction: column; gap: 8px; }\n.alert-item { display: flex; align-items: center; gap: 8px; font-size: 12px; }\n.alert-msg { flex: 1; }\n.alert-time { opacity: 0.6; font-size: 11px; }\n.badge { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; }\n.b-green { background: rgba(34,197,94,0.2); color: #22c55e; }\n.b-amber { background: rgba(245,158,11,0.2); color: #f59e0b; }\n.b-red { background: rgba(239,68,68,0.2); color: #ef4444; }\n.b-grey { background: rgba(100,116,139,0.25); color: #94a3b8; }\n.b-purple { background: rgba(168,85,247,0.2); color: #a855f7; }\n.empty-msg { font-size: 12px; opacity: 0.65; }\n</style>",
+    "storeOutMessages": true,
+    "passthru": true,
+    "resendOnRefresh": true,
+    "templateScope": "local",
+    "className": "",
+    "x": 1030,
+    "y": 150,
+    "wires": [
+      []
+    ]
+  },
+  {
+    "id": "ui_tpl_live_bin",
+    "type": "ui-template",
+    "z": "tab_stage1_main",
+    "group": "ui_grp_live",
+    "page": "",
+    "ui": "",
+    "name": "Live Bin Animated Card (Vue)",
+    "order": 1,
+    "width": 12,
+    "height": 8,
+    "head": "",
+    "format": "<template>\n  <div :class="['live-root', isDark ? 'theme-dark' : 'theme-light']">\n    <div class=\"live-topbar\">\n      <div class=\"live-title\">LIVE BIN MONITORING</div>\n      <div class=\"live-controls\">\n        <select v-model=\"selectedBinId\" class=\"bin-select\">\n          <option v-for=\"b in bins\" :key=\"b.bin_id\" :value=\"b.bin_id\">{{ b.bin_id }}</option>\n        </select>\n        <button class=\"theme-btn\" @click=\"isDark = !isDark\">{{ isDark ? '☀ Light' : '🌙 Dark' }}</button>\n      </div>\n    </div>\n\n    <div v-if=\"activeBin\" :class="['bin-card', activeBin.status === 'FULL' ? 'pulse-full' : '']">\n      <div class=\"bin-visual-col\">\n        <div class=\"bin-lid\"></div>\n        <div class=\"bin-body\">\n          <div class=\"bin-fill\" :style=\"{ height: activeBin.fill + '%', background: fillColor(activeBin.status) }\"></div>\n          <div class=\"bin-pct-overlay\">{{ activeBin.fill }}%</div>\n        </div>\n      </div>\n\n      <div class=\"bin-info-col\">\n        <div class=\"bin-head\">\n          <span class=\"bin-id\">{{ activeBin.bin_id }}</span>\n          <span :class="['badge', badgeClass(activeBin.status)]">{{ activeBin.status }}</span>\n        </div>\n\n        <div class=\"metrics-grid\">\n          <div class=\"metric\"><span class=\"m-lbl\">Fill Level</span><span class=\"m-val\">{{ activeBin.fill }}%</span></div>\n          <div class=\"metric\"><span class=\"m-lbl\">Distance</span><span class=\"m-val\">{{ activeBin.distance ?? '—' }} cm</span></div>\n          <div class=\"metric\"><span class=\"m-lbl\">Connectivity</span><span class=\"m-val\">{{ activeBin.online ? 'ONLINE' : 'OFFLINE' }}</span></div>\n          <div class=\"metric\"><span class=\"m-lbl\">Sensor</span><span class=\"m-val\">{{ activeBin.sensorValid ? 'VALID' : 'ERROR' }}</span></div>\n          <div class=\"metric\"><span class=\"m-lbl\">Last Received</span><span class=\"m-val\">{{ activeBin.lastSeenText }}</span></div>\n        </div>\n      </div>\n    </div>\n    <div v-else class=\"empty-msg\">Waiting for live MQTT telemetry from ESP32...</div>\n  </div>\n</template>\n\n<script>\nexport default {\n  data() {\n    return {\n      isDark: true,\n      bins: [],\n      selectedBinId: 'BIN01'\n    }\n  },\n  computed: {\n    activeBin() {\n      if (!this.bins.length) return null;\n      return this.bins.find(b => b.bin_id === this.selectedBinId) || this.bins[0];\n    }\n  },\n  watch: {\n    msg(newMsg) {\n      if (newMsg && newMsg.payload && Array.isArray(newMsg.payload.bins)) {\n        this.bins = newMsg.payload.bins;\n      }\n    }\n  },\n  methods: {\n    fillColor(status) {\n      if (status === 'FULL') return 'linear-gradient(180deg, #f87171, #dc2626)';\n      if (status === 'HALF') return 'linear-gradient(180deg, #fbbf24, #d97706)';\n      if (status === 'LOW') return 'linear-gradient(180deg, #4ade80, #16a34a)';\n      if (status === 'SENSOR ERROR') return '#a855f7';\n      return '#64748b';\n    },\n    badgeClass(status) {\n      if (status === 'FULL') return 'b-red';\n      if (status === 'HALF') return 'b-amber';\n      if (status === 'LOW') return 'b-green';\n      if (status === 'SENSOR ERROR') return 'b-purple';\n      return 'b-grey';\n    }\n  }\n}\n</script>\n\n<style>\n.live-root { font-family: 'Inter', system-ui, sans-serif; padding: 16px; border-radius: 12px; }\n.theme-dark { background: #0f172a; color: #f1f5f9; }\n.theme-light { background: #f8fafc; color: #0f172a; }\n.live-topbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }\n.live-title { font-size: 18px; font-weight: 700; }\n.live-controls { display: flex; gap: 10px; }\n.bin-select, .theme-btn { padding: 5px 10px; border-radius: 8px; border: 1px solid rgba(148,163,184,0.35); background: transparent; color: inherit; }\n.bin-card { display: flex; flex-wrap: wrap; gap: 24px; padding: 20px; border-radius: 12px; background: rgba(148,163,184,0.08); border: 1px solid rgba(148,163,184,0.2); align-items: center; }\n.pulse-full { box-shadow: 0 0 0 0 rgba(239,68,68,0.6); animation: pulseRed 1.8s infinite; }\n@keyframes pulseRed { 0% { box-shadow: 0 0 0 0 rgba(239,68,68,0.55); } 70% { box-shadow: 0 0 0 12px rgba(239,68,68,0); } 100% { box-shadow: 0 0 0 0 rgba(239,68,68,0); } }\n.bin-visual-col { display: flex; flex-direction: column; align-items: center; }\n.bin-lid { width: 116px; height: 12px; background: #475569; border-radius: 6px 6px 2px 2px; margin-bottom: 4px; }\n.bin-body { position: relative; width: 104px; height: 160px; border: 3px solid #64748b; border-radius: 4px 4px 14px 14px; overflow: hidden; display: flex; align-items: flex-end; background: rgba(15,23,42,0.3); }\n.bin-fill { width: 100%; transition: height 0.6s ease, background 0.4s ease; }\n.bin-pct-overlay { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 22px; font-weight: 800; text-shadow: 0 1px 4px rgba(0,0,0,0.6); }\n.bin-info-col { flex: 1; min-width: 220px; }\n.bin-head { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }\n.bin-id { font-size: 22px; font-weight: 700; }\n.metrics-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; }\n.metric { background: rgba(148,163,184,0.08); padding: 10px; border-radius: 8px; display: flex; flex-direction: column; }\n.m-lbl { font-size: 11px; opacity: 0.7; }\n.m-val { font-size: 15px; font-weight: 600; margin-top: 2px; }\n.badge { padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; }\n.b-green { background: rgba(34,197,94,0.2); color: #22c55e; }\n.b-amber { background: rgba(245,158,11,0.2); color: #f59e0b; }\n.b-red { background: rgba(239,68,68,0.2); color: #ef4444; }\n.b-grey { background: rgba(100,116,139,0.25); color: #94a3b8; }\n.b-purple { background: rgba(168,85,247,0.2); color: #a855f7; }\n.empty-msg { font-size: 13px; opacity: 0.7; }\n</style>",
+    "storeOutMessages": true,
+    "passthru": true,
+    "resendOnRefresh": true,
+    "templateScope": "local",
+    "className": "",
+    "x": 1030,
+    "y": 230,
+    "wires": [
+      []
+    ]
+  },
+  {
+    "id": "mqtt_broker_hivemq_s1",
+    "type": "mqtt-broker",
+    "name": "HiveMQ Public",
+    "broker": "broker.hivemq.com",
+    "port": "1883",
+    "clientid": "",
+    "autoConnect": true,
+    "usetls": false,
+    "protocolVersion": "4",
+    "keepalive": "60",
+    "cleansession": true
+  },
+  {
+    "id": "ui_grp_overview",
+    "type": "ui-group",
+    "name": "Overview",
+    "page": "ui_page_overview",
+    "width": "12",
+    "height": "1",
+    "order": 1,
+    "showTitle": false,
+    "className": "",
+    "visible": "true",
+    "disabled": "false"
+  },
+  {
+    "id": "ui_grp_live",
+    "type": "ui-group",
+    "name": "Live Monitoring",
+    "page": "ui_page_live",
+    "width": "12",
+    "height": "1",
+    "order": 1,
+    "showTitle": false,
+    "className": "",
+    "visible": "true",
+    "disabled": "false"
+  },
+  {
+    "id": "ui_page_overview",
+    "type": "ui-page",
+    "name": "Overview",
+    "ui": "ui_base_s1",
+    "path": "/overview",
+    "icon": "view-dashboard",
+    "layout": "grid",
+    "theme": "ui_theme_s1",
+    "order": 1,
+    "visible": "true",
+    "disabled": "false"
+  },
+  {
+    "id": "ui_page_live",
+    "type": "ui-page",
+    "name": "Live Bin Monitoring",
+    "ui": "ui_base_s1",
+    "path": "/live-monitoring",
+    "icon": "delete-variant",
+    "layout": "grid",
+    "theme": "ui_theme_s1",
+    "order": 2,
+    "visible": "true",
+    "disabled": "false"
+  },
+  {
+    "id": "ui_base_s1",
+    "type": "ui-base",
+    "name": "Smart Waste Control Room",
+    "path": "/dashboard",
+    "includeClientData": true,
+    "acceptsClientConfig": [
+      "ui-notification",
+      "ui-control"
+    ],
+    "showPathInSidebar": true,
+    "navigationStyle": "default",
+    "titleBarStyle": "default"
+  },
+  {
+    "id": "ui_theme_s1",
+    "type": "ui-theme",
+    "name": "Control Room Theme",
+    "colors": {
+      "surface": "#0f172a",
+      "primary": "#0ea5e9",
+      "bgPage": "#020617",
+      "groupBg": "#0f172a",
+      "groupOutline": "#1e293b"
+    },
+    "sizes": {
+      "density": "default",
+      "pagePadding": "12px",
+      "groupGap": "12px",
+      "groupBorderRadius": "8px",
+      "widgetGap": "12px"
+    }
+  }
+]

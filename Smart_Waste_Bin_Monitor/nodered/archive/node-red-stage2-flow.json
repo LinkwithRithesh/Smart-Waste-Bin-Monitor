@@ -1,0 +1,651 @@
+[
+  {
+    "id": "tab_stage2_main",
+    "type": "tab",
+    "label": "Smart Waste Bin — Stage 2 (Pages 1-4)",
+    "disabled": false,
+    "info": "Stage 1 + Stage 2: Overview, Live Bin Monitoring, Alerts & Notifications (Page 3), Historical Analytics (Page 4) with SQLite persistence."
+  },
+  {
+    "id": "inject_init_db",
+    "type": "inject",
+    "z": "tab_stage2_main",
+    "name": "Init Config & SQLite Tables (Once)",
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": true,
+    "onceDelay": "0.5",
+    "topic": "",
+    "payload": "",
+    "payloadType": "date",
+    "x": 180,
+    "y": 60,
+    "wires": [
+      [
+        "fn_config_block"
+      ]
+    ]
+  },
+  {
+    "id": "fn_config_block",
+    "type": "function",
+    "z": "tab_stage2_main",
+    "name": "CONFIG BLOCK (Edit Here)",
+    "func": "// ==========================================\n// EDITABLE PROJECT CONFIGURATION\n// ==========================================\nconst CONFIG = {\n    OFFLINE_TIMEOUT_S: 30,       // Must exceed ESP32 publish interval by >= 2x\n    DISTANCE_MAX_CM: 45,         // Set to your real bin depth in cm\n    ALERT_COOLDOWN_MIN: 60,      // Repeat reminder for still-FULL bin (0 = disabled)\n    SMS_RECIPIENTS: [\"+919000000001\"],\n    HISTORY_RETENTION_DAYS: 30,\n    WRITE_THROTTLE_S: 10,        // Min seconds between DB writes per bin\n    ENABLE_HALF_ALERT: false     // Optional Info alert for HALF (50-79%)\n};\n\nflow.set('CONFIG', CONFIG);\n\n// Create SQLite tables if they do not exist\nmsg.topic = `\nCREATE TABLE IF NOT EXISTS readings (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    bin_id TEXT NOT NULL,\n    distance REAL NOT NULL,\n    fill INTEGER NOT NULL,\n    status TEXT NOT NULL,\n    ts INTEGER NOT NULL\n);\nCREATE INDEX IF NOT EXISTS idx_readings_bin_ts ON readings(bin_id, ts);\n\nCREATE TABLE IF NOT EXISTS alerts (\n    id TEXT PRIMARY KEY,\n    bin_id TEXT NOT NULL,\n    type TEXT NOT NULL,\n    severity TEXT NOT NULL,\n    message TEXT NOT NULL,\n    fill_at_trigger INTEGER,\n    raised_at INTEGER NOT NULL,\n    resolved_at INTEGER,\n    acknowledged INTEGER DEFAULT 0,\n    acknowledged_at INTEGER,\n    sms_status TEXT\n);\nCREATE INDEX IF NOT EXISTS idx_alerts_raised ON alerts(raised_at DESC);\n\nCREATE TABLE IF NOT EXISTS collections (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    bin_id TEXT NOT NULL,\n    collected_at INTEGER NOT NULL,\n    previous_fill INTEGER,\n    notes TEXT\n);\n`;\nreturn msg;",
+    "outputs": 1,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 450,
+    "y": 60,
+    "wires": [
+      [
+        "sqlite_db_exec"
+      ]
+    ]
+  },
+  {
+    "id": "inject_nightly_purge",
+    "type": "inject",
+    "z": "tab_stage2_main",
+    "name": "Nightly Purge (02:00)",
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
+    "repeat": "",
+    "crontab": "00 02 * * *",
+    "once": false,
+    "onceDelay": 0.1,
+    "topic": "",
+    "payload": "",
+    "payloadType": "date",
+    "x": 160,
+    "y": 110,
+    "wires": [
+      [
+        "fn_purge_old_rows"
+      ]
+    ]
+  },
+  {
+    "id": "fn_purge_old_rows",
+    "type": "function",
+    "z": "tab_stage2_main",
+    "name": "Purge > HISTORY_RETENTION_DAYS",
+    "func": "const cfg = flow.get('CONFIG') || { HISTORY_RETENTION_DAYS: 30 };\nconst cutoff = Date.now() - (cfg.HISTORY_RETENTION_DAYS * 24 * 60 * 60 * 1000);\nmsg.topic = `DELETE FROM readings WHERE ts < ${cutoff}; DELETE FROM alerts WHERE resolved_at IS NOT NULL AND resolved_at < ${cutoff};`;\nreturn msg;",
+    "outputs": 1,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 460,
+    "y": 110,
+    "wires": [
+      [
+        "sqlite_db_exec"
+      ]
+    ]
+  },
+  {
+    "id": "mqtt_in_stage2",
+    "type": "mqtt in",
+    "z": "tab_stage2_main",
+    "name": "MQTT: smartbin/chennai/project01/+",
+    "topic": "smartbin/chennai/project01/+",
+    "qos": "0",
+    "datatype": "auto-detect",
+    "broker": "mqtt_broker_hivemq_s2",
+    "nl": false,
+    "rap": true,
+    "rh": 0,
+    "inputs": 0,
+    "x": 180,
+    "y": 180,
+    "wires": [
+      [
+        "fn_ingest_state_machine"
+      ]
+    ]
+  },
+  {
+    "id": "status_mqtt_watch",
+    "type": "status",
+    "z": "tab_stage2_main",
+    "name": "MQTT Connection Status",
+    "scope": [
+      "mqtt_in_stage2"
+    ],
+    "x": 160,
+    "y": 240,
+    "wires": [
+      [
+        "fn_handle_mqtt_status"
+      ]
+    ]
+  },
+  {
+    "id": "inject_offline_watchdog_s2",
+    "type": "inject",
+    "z": "tab_stage2_main",
+    "name": "Offline Watchdog (every 5s)",
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
+    "repeat": "5",
+    "crontab": "",
+    "once": false,
+    "onceDelay": "5",
+    "topic": "",
+    "payload": "",
+    "payloadType": "date",
+    "x": 170,
+    "y": 300,
+    "wires": [
+      [
+        "fn_check_offline_s2"
+      ]
+    ]
+  },
+  {
+    "id": "fn_ingest_state_machine",
+    "type": "function",
+    "z": "tab_stage2_main",
+    "name": "Validate, State Machine & Throttle",
+    "func": "const cfg = flow.get('CONFIG') || { OFFLINE_TIMEOUT_S: 30, DISTANCE_MAX_CM: 45, ALERT_COOLDOWN_MIN: 60, WRITE_THROTTLE_S: 10, ENABLE_HALF_ALERT: false };\nlet data = msg.payload;\nif (typeof data === 'string') {\n    try { data = JSON.parse(data); } catch (e) { node.warn('Malformed JSON: ' + e.message); return null; }\n}\nif (!data || typeof data !== 'object') return null;\n\nconst binId = String(data.bin_id || 'BIN01').trim();\nconst distance = Number(data.distance);\nconst fillRaw = Number(data.fill);\nconst now = Date.now();\n\nconst validDist = Number.isFinite(distance) && distance >= 0 && distance <= cfg.DISTANCE_MAX_CM;\nconst validFill = Number.isFinite(fillRaw) && fillRaw >= 0 && fillRaw <= 100;\nconst sensorValid = validDist && validFill;\n\nlet fill = sensorValid ? Math.round(fillRaw) : 0;\n// Always compute status from fill, ignore payload.status\nlet status = 'SENSOR ERROR';\nif (sensorValid) {\n    if (fill >= 80) status = 'FULL';\n    else if (fill >= 50) status = 'HALF';\n    else status = 'LOW';\n}\n\nconst bins = flow.get('bins') || {};\nconst prev = bins[binId] || {};\nconst alerts = flow.get('alerts') || [];\nlet smsJob = null;\n\nfunction raiseOrUpdateAlert(type, severity, message, fillVal) {\n    const active = alerts.find(a => a.bin_id === binId && a.type === type && !a.resolved_at);\n    if (!active) {\n        const rec = {\n            id: `${binId}_${type}_${now}`,\n            bin_id: binId,\n            type,\n            severity,\n            message,\n            fill_at_trigger: fillVal,\n            raised_at: now,\n            resolved_at: null,\n            acknowledged: false,\n            acknowledged_at: null,\n            sms_status: type === 'FULL' ? 'QUEUED (hardware not tested)' : 'N/A'\n        };\n        alerts.unshift(rec);\n        if (type === 'FULL') smsJob = { payload: rec };\n    } else if (type === 'FULL' && cfg.ALERT_COOLDOWN_MIN > 0) {\n        const cooldownMs = cfg.ALERT_COOLDOWN_MIN * 60 * 1000;\n        if (now - active.raised_at >= cooldownMs && (!active.last_reminder || now - active.last_reminder >= cooldownMs)) {\n            active.last_reminder = now;\n            active.message = `${binId} still FULL (${fillVal}%) — reminder`;\n        }\n    }\n}\n\nfunction resolveAlert(type) {\n    for (const a of alerts) {\n        if (a.bin_id === binId && a.type === type && !a.resolved_at) {\n            a.resolved_at = now;\n        }\n    }\n}\n\n// Auto-resolve DEVICE_OFFLINE on message arrival\nresolveAlert('DEVICE_OFFLINE');\n\nif (!sensorValid) {\n    raiseOrUpdateAlert('SENSOR_ERROR', 'Medium', `${binId} invalid reading (dist=${data.distance}, fill=${data.fill})`, null);\n} else {\n    resolveAlert('SENSOR_ERROR');\n    if (status === 'FULL') {\n        raiseOrUpdateAlert('FULL', 'High', `${binId} reached ${fill}% — Collection required`, fill);\n        resolveAlert('HALF');\n    } else if (status === 'HALF') {\n        resolveAlert('FULL');\n        if (cfg.ENABLE_HALF_ALERT) raiseOrUpdateAlert('HALF', 'Info', `${binId} is half-filled (${fill}%)`, fill);\n    } else {\n        resolveAlert('FULL');\n        resolveAlert('HALF');\n    }\n}\n\nif (alerts.length > 200) alerts.length = 200;\nflow.set('alerts', alerts);\n\nbins[binId] = {\n    bin_id: binId,\n    distance: Number.isFinite(distance) ? Number(distance.toFixed(2)) : null,\n    fill,\n    status,\n    sensorValid,\n    online: true,\n    lastSeen: now,\n    lastSeenText: new Date(now).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' })\n};\nflow.set('bins', bins);\nflow.set('lastUpdate', bins[binId].lastSeenText);\n\n// Throttle DB writes\nconst lastWriteMap = flow.get('lastDbWrite') || {};\nconst lastWrite = lastWriteMap[binId] || 0;\nconst statusChanged = prev.status !== status;\nlet dbMsg = null;\nif (sensorValid && (statusChanged || (now - lastWrite >= cfg.WRITE_THROTTLE_S * 1000))) {\n    lastWriteMap[binId] = now;\n    flow.set('lastDbWrite', lastWriteMap);\n    dbMsg = {\n        topic: `INSERT INTO readings (bin_id, distance, fill, status, ts) VALUES ('${binId}', ${distance.toFixed(2)}, ${fill}, '${status}', ${now});`\n    };\n}\n\nreturn [{ payload: { bins, alerts, lastUpdate: flow.get('lastUpdate') } }, dbMsg, smsJob];",
+    "outputs": 3,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 470,
+    "y": 180,
+    "wires": [
+      [
+        "fn_build_views_s2"
+      ],
+      [
+        "sqlite_db_exec"
+      ],
+      [
+        "fn_sim800l_placeholder"
+      ]
+    ]
+  },
+  {
+    "id": "fn_handle_mqtt_status",
+    "type": "function",
+    "z": "tab_stage2_main",
+    "name": "Detect MQTT Disconnect/Reconnect",
+    "func": "const st = msg.status || {};\nconst text = String(st.text || '').toLowerCase();\nconst alerts = flow.get('alerts') || [];\nconst now = Date.now();\n\nif (text.includes('disconnected') || text.includes('connecting')) {\n    const active = alerts.find(a => a.bin_id === 'SYSTEM' && a.type === 'MQTT_DISCONNECTED' && !a.resolved_at);\n    if (!active) {\n        alerts.unshift({\n            id: `SYSTEM_MQTT_DISCONNECTED_${now}`,\n            bin_id: 'SYSTEM',\n            type: 'MQTT_DISCONNECTED',\n            severity: 'High',\n            message: 'MQTT broker connection lost',\n            fill_at_trigger: null,\n            raised_at: now,\n            resolved_at: null,\n            acknowledged: false,\n            acknowledged_at: null,\n            sms_status: 'N/A'\n        });\n    }\n} else if (text.includes('connected')) {\n    for (const a of alerts) {\n        if (a.bin_id === 'SYSTEM' && a.type === 'MQTT_DISCONNECTED' && !a.resolved_at) {\n            a.resolved_at = now;\n        }\n    }\n}\n\nflow.set('alerts', alerts);\nreturn { payload: { bins: flow.get('bins') || {}, alerts, lastUpdate: flow.get('lastUpdate') || '—' } };",
+    "outputs": 1,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 470,
+    "y": 240,
+    "wires": [
+      [
+        "fn_build_views_s2"
+      ]
+    ]
+  },
+  {
+    "id": "fn_check_offline_s2",
+    "type": "function",
+    "z": "tab_stage2_main",
+    "name": "Check Offline Bins",
+    "func": "const cfg = flow.get('CONFIG') || { OFFLINE_TIMEOUT_S: 30 };\nconst timeoutMs = cfg.OFFLINE_TIMEOUT_S * 1000;\nconst bins = flow.get('bins') || {};\nconst alerts = flow.get('alerts') || [];\nconst now = Date.now();\n\nfor (const id of Object.keys(bins)) {\n    const b = bins[id];\n    if ((now - (b.lastSeen || 0)) > timeoutMs) {\n        b.online = false;\n        b.status = 'OFFLINE';\n        const active = alerts.find(a => a.bin_id === id && a.type === 'DEVICE_OFFLINE' && !a.resolved_at);\n        if (!active) {\n            alerts.unshift({\n                id: `${id}_DEVICE_OFFLINE_${now}`,\n                bin_id: id,\n                type: 'DEVICE_OFFLINE',\n                severity: 'High',\n                message: `${id} offline (> ${cfg.OFFLINE_TIMEOUT_S}s)`,\n                fill_at_trigger: b.fill,\n                raised_at: now,\n                resolved_at: null,\n                acknowledged: false,\n                acknowledged_at: null,\n                sms_status: 'N/A'\n            });\n        }\n    }\n}\n\nflow.set('bins', bins);\nflow.set('alerts', alerts);\nreturn { payload: { bins, alerts, lastUpdate: flow.get('lastUpdate') || 'Waiting...' } };",
+    "outputs": 1,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 450,
+    "y": 300,
+    "wires": [
+      [
+        "fn_build_views_s2"
+      ]
+    ]
+  },
+  {
+    "id": "fn_sim800l_placeholder",
+    "type": "function",
+    "z": "tab_stage2_main",
+    "name": "SIM800L_SMS_PLACEHOLDER (Stage 5)",
+    "func": "// Stage 5 placeholder: SIM800L hardware not yet connected.\nconst cfg = flow.get('CONFIG') || { SMS_RECIPIENTS: [] };\nconst alert = msg.payload;\nif (!alert) return null;\n\nnode.warn(`[SIM800L PLACEHOLDER] Queued SMS for ${alert.bin_id} to ${cfg.SMS_RECIPIENTS.join(', ')} (not yet tested)`);\nreturn null;",
+    "outputs": 1,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 790,
+    "y": 120,
+    "wires": [
+      []
+    ]
+  },
+  {
+    "id": "fn_build_views_s2",
+    "type": "function",
+    "z": "tab_stage2_main",
+    "name": "Build Overview, Live & Alerts Payloads",
+    "func": "const state = msg.payload || {};\nconst binsObj = state.bins || flow.get('bins') || {};\nconst binList = Object.values(binsObj);\nconst alerts = state.alerts || flow.get('alerts') || [];\nconst lastUpdate = state.lastUpdate || flow.get('lastUpdate') || 'Waiting...';\n\nlet total = binList.length, low = 0, half = 0, full = 0, offline = 0, error = 0;\nfor (const b of binList) {\n    if (!b.online || b.status === 'OFFLINE') offline++;\n    else if (b.status === 'SENSOR ERROR') error++;\n    else if (b.status === 'FULL') full++;\n    else if (b.status === 'HALF') half++;\n    else low++;\n}\n\nconst activeAlerts = alerts.filter(a => !a.resolved_at);\nconst overviewAlerts = activeAlerts.slice(0, 5).map(a => ({\n    time: new Date(a.raised_at).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' }),\n    binId: a.bin_id,\n    type: a.type,\n    message: a.message\n}));\n\nconst overviewMsg = {\n    payload: {\n        total, low, half, full, offline, error,\n        pendingCollection: full,\n        lastUpdate,\n        systemOnline: total > 0 && offline < total,\n        latest: binList[0] || null,\n        alerts: overviewAlerts\n    }\n};\n\nconst liveMsg = { payload: { bins: binList, lastUpdate } };\n\nconst todayStart = new Date();\ntodayStart.setHours(0, 0, 0, 0);\nconst fullToday = alerts.filter(a => a.type === 'FULL' && a.raised_at >= todayStart.getTime()).length;\n\nconst alertsMsg = {\n    payload: {\n        alerts,\n        bins: binList.map(b => b.bin_id),\n        summary: {\n            active: activeAlerts.length,\n            unacknowledged: activeAlerts.filter(a => !a.acknowledged).length,\n            fullToday\n        }\n    }\n};\n\nreturn [overviewMsg, liveMsg, alertsMsg];",
+    "outputs": 3,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 790,
+    "y": 230,
+    "wires": [
+      [
+        "ui_tpl_overview_s2"
+      ],
+      [
+        "ui_tpl_live_bin_s2"
+      ],
+      [
+        "ui_tpl_alerts_s2"
+      ]
+    ]
+  },
+  {
+    "id": "ui_tpl_alerts_s2",
+    "type": "ui-template",
+    "z": "tab_stage2_main",
+    "group": "ui_grp_alerts_p3",
+    "page": "",
+    "ui": "",
+    "name": "Alerts & Notifications (Vue)",
+    "order": 1,
+    "width": 12,
+    "height": 10,
+    "head": "",
+    "format": "<template>\n  <div :class="['al-root', isDark ? 'theme-dark' : 'theme-light']">\n    <div class=\"al-header\">\n      <div>\n        <div class=\"al-title\">ALERTS & NOTIFICATIONS</div>\n        <div class=\"al-sub\">Threshold-crossing alert engine · Asia/Kolkata</div>\n      </div>\n      <div class=\"al-right\">\n        <span class=\"sms-badge\">SMS: not yet tested</span>\n        <button class=\"btn-ack-all\" @click=\"ackAll\">Acknowledge All</button>\n        <button class=\"theme-btn\" @click=\"isDark = !isDark\">{{ isDark ? '☀ Light' : '🌙 Dark' }}</button>\n      </div>\n    </div>\n\n    <div class=\"kpi-row\">\n      <div class=\"kpi\"><div class=\"k-lbl\">ACTIVE ALERTS</div><div class=\"k-val\">{{ summary.active }}</div></div>\n      <div class=\"kpi\"><div class=\"k-lbl\">UNACKNOWLEDGED</div><div class=\"k-val\">{{ summary.unacknowledged }}</div></div>\n      <div class=\"kpi\"><div class=\"k-lbl\">FULL EVENTS TODAY</div><div class=\"k-val\">{{ summary.fullToday }}</div></div>\n    </div>\n\n    <div class=\"filter-bar\">\n      <select v-model=\"fBin\" class=\"f-sel\"><option value=\"ALL\">All Bins</option><option v-for=\"b in bins\" :key=\"b\" :value=\"b\">{{ b }}</option></select>\n      <select v-model=\"fType\" class=\"f-sel\"><option value=\"ALL\">All Types</option><option value=\"FULL\">FULL</option><option value=\"SENSOR_ERROR\">SENSOR_ERROR</option><option value=\"DEVICE_OFFLINE\">DEVICE_OFFLINE</option><option value=\"MQTT_DISCONNECTED\">MQTT_DISCONNECTED</option></select>\n      <select v-model=\"fState\" class=\"f-sel\"><option value=\"ACTIVE\">Active Only</option><option value=\"RESOLVED\">Resolved Only</option><option value=\"ALL\">All History</option></select>\n    </div>\n\n    <div class=\"tbl-wrap\">\n      <table class=\"al-table\">\n        <thead>\n          <tr><th>Time</th><th>Bin</th><th>Type</th><th>Severity</th><th>Message</th><th>Ack</th><th>SMS</th><th>Action</th></tr>\n        </thead>\n        <tbody>\n          <tr v-for=\"a in filteredAlerts\" :key=\"a.id\">\n            <td>{{ fmtTime(a.raised_at) }}</td>\n            <td><strong>{{ a.bin_id }}</strong></td>\n            <td>{{ a.type }}</td>\n            <td><span :class="['chip', sevClass(a.severity)]">{{ a.severity }}</span></td>\n            <td>{{ a.message }}</td>\n            <td>{{ a.acknowledged ? 'Yes' : 'No' }}</td>\n            <td>{{ a.sms_status }}</td>\n            <td><button v-if=\"!a.acknowledged\" class=\"btn-ack\" @click=\"ackOne(a.id)\">Acknowledge</button><span v-else class=\"done-txt\">✓</span></td>\n          </tr>\n          <tr v-if=\"!filteredAlerts.length\"><td colspan=\"8\" class=\"empty\">No alerts match the selected filters.</td></tr>\n        </tbody>\n      </table>\n    </div>\n  </div>\n</template>\n<script>\nexport default {\n  data() {\n    return { isDark: true, alerts: [], bins: [], summary: { active: 0, unacknowledged: 0, fullToday: 0 }, fBin: 'ALL', fType: 'ALL', fState: 'ACTIVE' };\n  },\n  computed: {\n    filteredAlerts() {\n      return this.alerts.filter(a => {\n        if (this.fBin !== 'ALL' && a.bin_id !== this.fBin) return false;\n        if (this.fType !== 'ALL' && a.type !== this.fType) return false;\n        if (this.fState === 'ACTIVE' && a.resolved_at) return false;\n        if (this.fState === 'RESOLVED' && !a.resolved_at) return false;\n        return true;\n      });\n    }\n  },\n  watch: {\n    msg(m) {\n      if (m && m.payload) {\n        this.alerts = m.payload.alerts || [];\n        this.bins = m.payload.bins || [];\n        this.summary = m.payload.summary || this.summary;\n      }\n    }\n  },\n  methods: {\n    fmtTime(ts) { return ts ? new Date(ts).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) : '—'; },\n    sevClass(s) { return s === 'High' ? 'c-red' : s === 'Medium' ? 'c-purple' : 'c-amber'; },\n    ackOne(id) { this.send({ payload: { action: 'ack', id } }); },\n    ackAll() { this.send({ payload: { action: 'ack_all' } }); }\n  }\n}\n</script>\n<style>\n.al-root { font-family: 'Inter', system-ui, sans-serif; padding: 16px; border-radius: 12px; }\n.theme-dark { background: #0f172a; color: #f1f5f9; } .theme-light { background: #f8fafc; color: #0f172a; }\n.al-header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }\n.al-title { font-size: 18px; font-weight: 700; } .al-sub { font-size: 12px; opacity: 0.7; }\n.al-right { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }\n.sms-badge { background: rgba(245,158,11,0.2); color: #f59e0b; padding: 4px 10px; border-radius: 999px; font-size: 11px; font-weight: 700; }\n.btn-ack-all, .btn-ack, .theme-btn, .f-sel { padding: 5px 10px; border-radius: 8px; border: 1px solid rgba(148,163,184,0.35); background: transparent; color: inherit; cursor: pointer; font-size: 12px; }\n.kpi-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin-bottom: 14px; }\n.kpi { background: rgba(148,163,184,0.08); padding: 12px; border-radius: 8px; } .k-lbl { font-size: 11px; opacity: 0.7; } .k-val { font-size: 24px; font-weight: 700; }\n.filter-bar { display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }\n.tbl-wrap { overflow-x: auto; } .al-table { width: 100%; border-collapse: collapse; font-size: 12px; }\n.al-table th, .al-table td { padding: 8px; border-bottom: 1px solid rgba(148,163,184,0.18); text-align: left; }\n.chip { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; }\n.c-red { background: rgba(239,68,68,0.2); color: #ef4444; } .c-purple { background: rgba(168,85,247,0.2); color: #a855f7; } .c-amber { background: rgba(245,158,11,0.2); color: #f59e0b; }\n.empty { text-align: center; opacity: 0.65; padding: 16px; } .done-txt { color: #22c55e; font-weight: 700; }\n</style>",
+    "storeOutMessages": true,
+    "passthru": false,
+    "resendOnRefresh": true,
+    "templateScope": "local",
+    "className": "",
+    "x": 1060,
+    "y": 300,
+    "wires": [
+      [
+        "fn_ack_alerts"
+      ]
+    ]
+  },
+  {
+    "id": "fn_ack_alerts",
+    "type": "function",
+    "z": "tab_stage2_main",
+    "name": "Handle Acknowledge",
+    "func": "const alerts = flow.get('alerts') || [];\nconst act = msg.payload || {};\nconst now = Date.now();\n\nif (act.action === 'ack' && act.id) {\n    const a = alerts.find(x => x.id === act.id);\n    if (a) { a.acknowledged = true; a.acknowledged_at = now; }\n} else if (act.action === 'ack_all') {\n    for (const a of alerts) {\n        if (!a.acknowledged) { a.acknowledged = true; a.acknowledged_at = now; }\n    }\n}\nflow.set('alerts', alerts);\nreturn { payload: { bins: flow.get('bins') || {}, alerts, lastUpdate: flow.get('lastUpdate') || '—' } };",
+    "outputs": 1,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 790,
+    "y": 360,
+    "wires": [
+      [
+        "fn_build_views_s2"
+      ]
+    ]
+  },
+  {
+    "id": "ui_tpl_analytics_ctrl",
+    "type": "ui-template",
+    "z": "tab_stage2_main",
+    "group": "ui_grp_analytics_ctrl",
+    "page": "",
+    "ui": "",
+    "name": "Analytics Filter Controls (Vue)",
+    "order": 1,
+    "width": 12,
+    "height": 2,
+    "head": "",
+    "format": "<template>\n  <div class=\"an-ctrl\">\n    <select v-model=\"range\" @change=\"apply\" class=\"an-sel\">\n      <option value=\"1h\">Last 1 hour</option>\n      <option value=\"24h\">Last 24 hours</option>\n      <option value=\"7d\">Last 7 days</option>\n      <option value=\"custom\">Custom range</option>\n    </select>\n    <input v-if=\"range==='custom'\" type=\"datetime-local\" v-model=\"start\" class=\"an-sel\" />\n    <input v-if=\"range==='custom'\" type=\"datetime-local\" v-model=\"end\" class=\"an-sel\" />\n    <select v-model=\"binId\" @change=\"apply\" class=\"an-sel\">\n      <option value=\"ALL\">All Bins</option>\n      <option value=\"BIN01\">BIN01</option>\n    </select>\n    <button @click=\"apply\" class=\"an-btn\">Apply Filter</button>\n  </div>\n</template>\n<script>\nexport default {\n  data() { return { range: '1h', binId: 'ALL', start: '', end: '' }; },\n  mounted() { this.apply(); },\n  methods: {\n    apply() { this.send({ payload: { range: this.range, binId: this.binId, start: this.start, end: this.end } }); }\n  }\n}\n</script>\n<style>\n.an-ctrl { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; padding: 8px; }\n.an-sel, .an-btn { padding: 6px 10px; border-radius: 8px; border: 1px solid #475569; background: #0f172a; color: #f1f5f9; font-size: 13px; cursor: pointer; }\n</style>",
+    "storeOutMessages": true,
+    "passthru": false,
+    "resendOnRefresh": true,
+    "templateScope": "local",
+    "className": "",
+    "x": 200,
+    "y": 440,
+    "wires": [
+      [
+        "fn_query_analytics"
+      ]
+    ]
+  },
+  {
+    "id": "fn_query_analytics",
+    "type": "function",
+    "z": "tab_stage2_main",
+    "name": "Build Downsampled SQL Query",
+    "func": "const f = msg.payload || { range: '1h', binId: 'ALL' };\nconst now = Date.now();\nlet startMs = now - 3600 * 1000;\nlet endMs = now;\n\nif (f.range === '24h') startMs = now - 24 * 3600 * 1000;\nelse if (f.range === '7d') startMs = now - 7 * 24 * 3600 * 1000;\nelse if (f.range === 'custom' && f.start && f.end) {\n    startMs = new Date(f.start).getTime();\n    endMs = new Date(f.end).getTime();\n}\n\nconst spanMs = Math.max(1, endMs - startMs);\nconst bucketMs = Math.max(1000, Math.floor(spanMs / 500)); // <= 500 points\nconst binFilter = f.binId && f.binId !== 'ALL' ? `AND bin_id = '${f.binId}'` : '';\n\nmsg.topic = `\nSELECT bin_id,\n       (ts / ${bucketMs}) * ${bucketMs} AS bucket_ts,\n       ROUND(AVG(fill), 1) AS avg_fill,\n       ROUND(AVG(distance), 2) AS avg_dist\nFROM readings\nWHERE ts BETWEEN ${startMs} AND ${endMs} ${binFilter}\nGROUP BY bin_id, bucket_ts\nORDER BY bucket_ts ASC;\n`;\nreturn msg;",
+    "outputs": 1,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 480,
+    "y": 440,
+    "wires": [
+      [
+        "sqlite_db_exec"
+      ]
+    ]
+  },
+  {
+    "id": "sqlite_db_exec",
+    "type": "sqlite",
+    "z": "tab_stage2_main",
+    "mydb": "sqlite_cfg_smartbin",
+    "sqlquery": "msg.topic",
+    "sql": "",
+    "name": "SQLite: smartbin.db",
+    "x": 760,
+    "y": 440,
+    "wires": [
+      [
+        "fn_format_charts"
+      ]
+    ]
+  },
+  {
+    "id": "fn_format_charts",
+    "type": "function",
+    "z": "tab_stage2_main",
+    "name": "Format 5 Analytics Charts",
+    "func": "const rows = Array.isArray(msg.payload) ? msg.payload : [];\nif (!rows.length) return [null, null, null, null, null];\n\nconst fillPts = rows.map(r => ({ x: r.bucket_ts, y: r.avg_fill, category: r.bin_id }));\nconst distPts = rows.map(r => ({ x: r.bucket_ts, y: r.avg_dist, category: r.bin_id }));\n\nreturn [{ payload: fillPts }, { payload: distPts }, null, null, null];",
+    "outputs": 5,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 1000,
+    "y": 440,
+    "wires": [
+      [
+        "ui_chart_fill_hist"
+      ],
+      [
+        "ui_chart_dist_hist"
+      ],
+      [],
+      [],
+      []
+    ]
+  },
+  {
+    "id": "ui_chart_fill_hist",
+    "type": "ui-chart",
+    "z": "tab_stage2_main",
+    "group": "ui_grp_analytics_charts",
+    "name": "Fill % vs Time",
+    "label": "Fill % vs Time",
+    "order": 1,
+    "chartType": "line",
+    "category": "category",
+    "categoryType": "property",
+    "xAxisLabel": "Time",
+    "xAxisProperty": "x",
+    "xAxisPropertyType": "property",
+    "xAxisType": "time",
+    "yAxisLabel": "Fill %",
+    "yAxisProperty": "y",
+    "yAxisPropertyType": "property",
+    "ymin": "0",
+    "ymax": "100",
+    "action": "replace",
+    "width": 6,
+    "height": 4,
+    "x": 1240,
+    "y": 400,
+    "wires": [
+      []
+    ]
+  },
+  {
+    "id": "ui_chart_dist_hist",
+    "type": "ui-chart",
+    "z": "tab_stage2_main",
+    "group": "ui_grp_analytics_charts",
+    "name": "Distance (cm) vs Time",
+    "label": "Distance (cm) vs Time",
+    "order": 2,
+    "chartType": "line",
+    "category": "category",
+    "categoryType": "property",
+    "xAxisLabel": "Time",
+    "xAxisProperty": "x",
+    "xAxisPropertyType": "property",
+    "xAxisType": "time",
+    "yAxisLabel": "cm",
+    "yAxisProperty": "y",
+    "yAxisPropertyType": "property",
+    "ymin": "0",
+    "ymax": "50",
+    "action": "replace",
+    "width": 6,
+    "height": 4,
+    "x": 1260,
+    "y": 460,
+    "wires": [
+      []
+    ]
+  },
+  {
+    "id": "catch_all_errors",
+    "type": "catch",
+    "z": "tab_stage2_main",
+    "name": "Catch Flow Errors",
+    "scope": null,
+    "uncaught": false,
+    "x": 150,
+    "y": 520,
+    "wires": [
+      [
+        "debug_errors"
+      ]
+    ]
+  },
+  {
+    "id": "debug_errors",
+    "type": "debug",
+    "z": "tab_stage2_main",
+    "name": "Error Log",
+    "active": true,
+    "tosidebar": true,
+    "console": true,
+    "tostatus": false,
+    "complete": "error",
+    "targetType": "msg",
+    "x": 380,
+    "y": 520,
+    "wires": []
+  },
+  {
+    "id": "ui_tpl_overview_s2",
+    "type": "ui-template",
+    "z": "tab_stage2_main",
+    "group": "ui_grp_overview_s2",
+    "name": "Overview Control Room (Vue)",
+    "order": 1,
+    "width": 12,
+    "height": 8,
+    "format": "<template><div class='swm-root'>Overview (Stage 1) — Connected to Stage 2 Alert Store: {{ data.total }} bin(s), {{ data.alerts.length }} active alert(s).</div></template><script>export default { data(){ return { data:{ total:0, alerts:[] } }; }, watch:{ msg(m){ if(m&&m.payload) this.data=m.payload; } } }</script>",
+    "storeOutMessages": true,
+    "passthru": true,
+    "resendOnRefresh": true,
+    "templateScope": "local",
+    "x": 1060,
+    "y": 180,
+    "wires": [
+      []
+    ]
+  },
+  {
+    "id": "ui_tpl_live_bin_s2",
+    "type": "ui-template",
+    "z": "tab_stage2_main",
+    "group": "ui_grp_live_s2",
+    "name": "Live Bin Animated Card (Vue)",
+    "order": 1,
+    "width": 12,
+    "height": 8,
+    "format": "<template><div class='live-root'>Live Bin Monitoring (Stage 1) — {{ bins.length }} bin(s) active.</div></template><script>export default { data(){ return { bins:[] }; }, watch:{ msg(m){ if(m&&m.payload) this.bins=m.payload.bins||[]; } } }</script>",
+    "storeOutMessages": true,
+    "passthru": true,
+    "resendOnRefresh": true,
+    "templateScope": "local",
+    "x": 1060,
+    "y": 240,
+    "wires": [
+      []
+    ]
+  },
+  {
+    "id": "mqtt_broker_hivemq_s2",
+    "type": "mqtt-broker",
+    "name": "HiveMQ Public",
+    "broker": "broker.hivemq.com",
+    "port": "1883",
+    "clientid": "",
+    "autoConnect": true,
+    "usetls": false,
+    "protocolVersion": "4",
+    "keepalive": "60",
+    "cleansession": true
+  },
+  {
+    "id": "sqlite_cfg_smartbin",
+    "type": "sqlitedb",
+    "db": "smartbin.db",
+    "mode": "RWC"
+  },
+  {
+    "id": "ui_grp_overview_s2",
+    "type": "ui-group",
+    "name": "Overview",
+    "page": "ui_page_overview_s2",
+    "width": "12",
+    "order": 1,
+    "showTitle": false
+  },
+  {
+    "id": "ui_grp_live_s2",
+    "type": "ui-group",
+    "name": "Live Monitoring",
+    "page": "ui_page_live_s2",
+    "width": "12",
+    "order": 1,
+    "showTitle": false
+  },
+  {
+    "id": "ui_grp_alerts_p3",
+    "type": "ui-group",
+    "name": "Alerts & Notifications",
+    "page": "ui_page_alerts_s2",
+    "width": "12",
+    "order": 1,
+    "showTitle": false
+  },
+  {
+    "id": "ui_grp_analytics_ctrl",
+    "type": "ui-group",
+    "name": "Filters",
+    "page": "ui_page_analytics_s2",
+    "width": "12",
+    "order": 1,
+    "showTitle": false
+  },
+  {
+    "id": "ui_grp_analytics_charts",
+    "type": "ui-group",
+    "name": "Charts",
+    "page": "ui_page_analytics_s2",
+    "width": "12",
+    "order": 2,
+    "showTitle": false
+  },
+  {
+    "id": "ui_page_overview_s2",
+    "type": "ui-page",
+    "name": "Overview",
+    "ui": "ui_base_s2",
+    "path": "/overview",
+    "icon": "view-dashboard",
+    "layout": "grid",
+    "theme": "ui_theme_s2",
+    "order": 1
+  },
+  {
+    "id": "ui_page_live_s2",
+    "type": "ui-page",
+    "name": "Live Bin Monitoring",
+    "ui": "ui_base_s2",
+    "path": "/live-monitoring",
+    "icon": "delete-variant",
+    "layout": "grid",
+    "theme": "ui_theme_s2",
+    "order": 2
+  },
+  {
+    "id": "ui_page_alerts_s2",
+    "type": "ui-page",
+    "name": "Alerts & Notifications",
+    "ui": "ui_base_s2",
+    "path": "/alerts",
+    "icon": "bell-alert",
+    "layout": "grid",
+    "theme": "ui_theme_s2",
+    "order": 3
+  },
+  {
+    "id": "ui_page_analytics_s2",
+    "type": "ui-page",
+    "name": "Historical Analytics",
+    "ui": "ui_base_s2",
+    "path": "/analytics",
+    "icon": "chart-line",
+    "layout": "grid",
+    "theme": "ui_theme_s2",
+    "order": 4
+  },
+  {
+    "id": "ui_base_s2",
+    "type": "ui-base",
+    "name": "Smart Waste Control Room",
+    "path": "/dashboard",
+    "includeClientData": true,
+    "showPathInSidebar": true
+  },
+  {
+    "id": "ui_theme_s2",
+    "type": "ui-theme",
+    "name": "Control Room Theme",
+    "colors": {
+      "surface": "#0f172a",
+      "primary": "#0ea5e9",
+      "bgPage": "#020617",
+      "groupBg": "#0f172a",
+      "groupOutline": "#1e293b"
+    }
+  }
+]

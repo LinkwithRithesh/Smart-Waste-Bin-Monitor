@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "author": "Anonymous maker",
+  "editor": "wokwi",
+  "parts": [
+    { "type": "board-esp32-devkit-c-v4", "id": "esp", "top": -9.6, "left": 43.24, "attrs": {} },
+    {
+      "type": "wokwi-hc-sr04",
+      "id": "ultrasonic1",
+      "top": 20.7,
+      "left": 283.9,
+      "attrs": { "distance": "44" }
+    },
+    {
+      "type": "wokwi-lcd1602",
+      "id": "lcd1",
+      "top": -128,
+      "left": 226.4,
+      "attrs": { "pins": "i2c" }
+    }
+  ],
+  "connections": [
+    [ "esp:TX", "$serialMonitor:RX", "", [] ],
+    [ "esp:RX", "$serialMonitor:TX", "", [] ],
+    [ "lcd1:GND", "esp:GND.2", "black", [ "h0" ] ],
+    [ "lcd1:VCC", "esp:5V", "red", [ "h-201.6", "v0.1" ] ],
+    [ "lcd1:SDA", "esp:21", "green", [ "h-86.4", "v86.6", "h9.6", "v57.6" ] ],
+    [ "lcd1:SCL", "esp:22", "green", [ "h-67.2", "v105.9" ] ],
+    [ "ultrasonic1:GND", "lcd1:GND", "black", [ "v9.6", "h190.8", "v-268.8", "h-384" ] ],
+    [ "ultrasonic1:VCC", "esp:5V", "red", [ "v96", "h-307.2" ] ],
+    [ "esp:5", "ultrasonic1:TRIG", "green", [ "h19.2", "v96", "h201.6" ] ],
+    [ "esp:18", "ultrasonic1:ECHO", "green", [ "h28.8", "v76.8", "h201.6" ] ]
+  ],
+  "dependencies": {}
+}
